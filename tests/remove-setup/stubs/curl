@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# A stand-in for curl, used only by tests/remove-setup/run.sh: GitLab's API, Red Hat's sign-in and its list of clusters.
+# It records each call. $REFUSE is a part of a call that is refused; with
+# $AFTER, only when that part of a call was seen before.
+set -euo pipefail
+echo "curl $*" >>"$CLOUD/calls"
+[[ -z "${REFUSE:-}" || "$*" != *"$REFUSE"* ]] || ! grep -q -- "${AFTER:-}" "$CLOUD/calls" || { echo "curl: (22) The requested URL returned error: 403" >&2 && exit 22; }
+case "$*" in
+  *" https://sso.redhat.com/"*)
+    grep -qx 'user = "stub-client:stub-secret-value"' && echo '{"access_token":"stub-red-hat-token"}'
+    ;;
+  *"search=product.id = 'rosa' AND aws.sts.role_arn LIKE 'arn:%:000000:%' https://api.openshift.com/api/clusters_mgmt/v1/clusters")
+    grep -qx 'header = "Authorization: Bearer stub-red-hat-token"' || exit 22
+    # LATE=<list>: a new cluster is there only when Red Hat is asked for the third time.
+    if [[ -n "${LATE:-}" && "$(grep -c 'search=product.id' "$CLOUD/calls")" -ge 3 ]]; then RED_HAT="$LATE"; fi
+    printf '%s\n' "${RED_HAT-$(jq -nc '{total: 0, items: []}')}"
+    ;;
+  *" https://gitlab.stub.invalid/api/v4/"*)
+    grep -qx 'PRIVATE-TOKEN: stub-person-token' "$HOME/.gitlab-header"
+    asked="$*" && asked="${asked#* https://gitlab.stub.invalid/api/v4/}"
+    case "$asked" in
+      "projects/group%2Finner%2Fproject/runners?type=project_type") jq -s . "$CLOUD"/runners/* ;;
+      "projects/group%2Finner%2Fproject/runners?paused=false&tag_list="*) echo "${OTHER_RUNNERS:-[]}" ;;
+      "projects/group%2Finner%2Fproject/jobs?"*)
+        # LAST_JOB_CREATES=true: the last job ends now, and it has created a cluster.
+        if [[ "${LAST_JOB_CREATES:-}" == true ]]; then echo '{"resources":[{}]}' >"$CLOUD/objects/clusters/demo/terraform.tfstate"; fi
+        echo "${OPEN_JOBS:-[]}"
+        ;;
+      runners/[0-9]*" --request PUT --data {\"paused\": true}")
+        file="$CLOUD/${asked%% *}"
+        jq '.paused = true' "$file" >"$CLOUD/runner.new" && mv "$CLOUD/runner.new" "$file" && cat "$file"
+        ;;
+      runners/[0-9]*" --request DELETE") rm "$CLOUD/${asked%% *}" ;;
+      *) exit 22 ;;
+    esac
+    ;;
+  *) exit 22 ;;
+esac

@@ -1,0 +1,64 @@
+# Purpose: remove one cluster on GitHub. A person starts the run and types a sentence that names
+# the cluster. scripts/destroy.sh refuses every other sentence.
+# Common failure: a destroy that can only run after a successful apply. Destroy matters most
+# after a failure, so it is a workflow of its own.
+name: destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      cluster:
+        description: Cluster to remove, as named under clusters/
+        type: choice
+        options: [demo]
+        required: true
+      confirm:
+        description: 'Type exactly: destroy <cluster-name>'
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: cluster-${{ inputs.cluster }}
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    runs-on: ubuntu-24.04
+    # The provider can wait up to 90 minutes for the deletion, and the check for leftovers ten more. The job
+    # must end before its AWS session of three hours does.
+    timeout-minutes: 170
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PATH: /usr/local/bin:/usr/bin:/bin
+      CLUSTER: ${{ inputs.cluster }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_REGION: ${{ vars.AWS_REGION }}
+      RED_HAT_DEPLOY_SECRET_ID: ${{ vars.RED_HAT_DEPLOY_SECRET_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the name, the branch and the person, in this job
+        env:
+          LIFECYCLE_ACTORS: ${{ vars.LIFECYCLE_ACTORS }}
+        run: scripts/guard.sh github
+      - name: Install the pinned tools
+        run: |
+          scripts/install-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Sign in to AWS as the deploy role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          audience: urn:${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}:deploy
+          role-duration-seconds: 10800
+          role-session-name: destroy-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Destroy after the typed confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: scripts/run.sh "$CLUSTER.destroy" github

@@ -1,0 +1,52 @@
+# Purpose: the quality gate on GitHub. It runs every offline check for each pull request
+# and for each change on main. Once a night it also proves that the gate can still fail.
+# Common failure: giving this workflow a cloud permission "to be safe". It runs code that nobody
+# has reviewed yet, so it may read this repository and nothing else.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Nightly, away from the start of the hour. The time is UTC.
+  schedule:
+    - cron: "17 14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer run replaces an older one of the same kind. The nightly run is a kind of its own, so a
+# merge to main does not cancel it.
+concurrency:
+  group: check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PATH: /usr/local/bin:/usr/bin:/bin
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stop if this job can see a credential
+        run: scripts/no-credentials.sh
+      - name: Install the pinned tools
+        run: |
+          scripts/install-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Install the pinned scanners
+        run: |
+          scripts/install-scanners.sh "$RUNNER_TEMP/scanners"
+          echo "$RUNNER_TEMP/scanners/bin" >> "$GITHUB_PATH"
+      - name: Ask once more, now that the AWS CLI is installed
+        run: scripts/no-credentials.sh
+      - name: Run every offline check
+        run: make check
+      - name: Prove that the gate can fail
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: scripts/prove-gate.sh

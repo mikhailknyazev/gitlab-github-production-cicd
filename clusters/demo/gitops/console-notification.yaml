@@ -1,0 +1,11 @@
+# Purpose: the first thing Git manages in this cluster: a banner in the web console. It is small
+# and visible, and it is inside the permissions of the default Argo CD instance.
+# Common failure: starting with an object that the default instance may not create. The first
+# sync then fails on permissions, and that looks like a broken bootstrap.
+apiVersion: console.openshift.io/v1
+kind: ConsoleNotification
+metadata:
+  name: managed-from-git
+spec:
+  text: This cluster is configured from Git. Changes made by hand are reverted.
+  location: BannerTop

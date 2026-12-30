@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# A stand-in for the AWS CLI. It answers the token exchange with a made-up session, each secret
+# read with a made-up secret, and the tag read from a small file. A folder stands in for the state
+# bucket. It records each call without the token.
+set -euo pipefail
+echo "aws ${*//${GITLAB_OIDC_TOKEN:-no-token-set}/<token>}" >>"$STUB_LOG"
+case "${1:-} ${2:-}" in
+  "sts assume-role-with-web-identity")
+    # The real CLI reads the token from the file that "file://" names. So does this one, and it
+    # keeps what it read, so that a test can compare it.
+    for arg in "$@"; do
+      if [[ "$arg" == file://* ]]; then cat "${arg#file://}" >"$STUB_STDIN.token"; fi
+    done
+    [[ "${STUB_STS_REFUSES:-}" == true ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
+    if [[ ${STUB_STS_ANSWER+x} ]]; then printf '%s\n' "$STUB_STS_ANSWER"; exit 0; fi
+    printf 'STUBKEYID\tstub-session-secret\tstub-session-token\n'
+    ;;
+  "sts get-caller-identity")
+    if [[ "$*" == *"--query Account "* ]]; then echo "${STUB_ACCOUNT-000000000000}" && exit 0; fi
+    # The names are the AWS CLI's own. A variable that it does not know would limit nothing.
+    echo "metadata timeout ${AWS_METADATA_SERVICE_TIMEOUT:-unset} attempts ${AWS_METADATA_SERVICE_NUM_ATTEMPTS:-unset}" >>"$STUB_LOG"
+    # No sign-in is the normal case here, as it must be in a quality job.
+    # A runner that cannot reach AWS at all gets an answer that is not "no credentials".
+    [[ "${STUB_STS_UNREACHABLE:-}" == true ]] && { echo "Could not connect to the endpoint URL" >&2; exit 255; }
+    [[ "${STUB_HAS_IDENTITY:-}" == true ]] || { echo "Unable to locate credentials." >&2; exit 253; }
+    echo "stub:assumed-role/instance-role/i-stub"
+    ;;
+  "secretsmanager get-secret-value")
+    case "$*" in
+      *"--secret-id rosa/"*"/admin"*)
+        administrator='{"api_url":"https://api.stub.invalid:443","username":"cluster-admin","password":"stub-admin-password"}'
+        case "${STUB_CLUSTER_SECRET:-}" in
+          nothing-stored) echo "An error occurred (ResourceNotFoundException) when calling the GetSecretValue operation" >&2 && exit 254 ;;
+          refused) echo "An error occurred (AccessDeniedException) when calling the GetSecretValue operation" >&2 && exit 254 ;;
+        esac
+        printf '%s\n' "${STUB_CLUSTER_SECRET:-$administrator}"
+        ;;
+      *"--secret-id stub/repository"*)
+        # In a variable of its own: Bash 3.2, the one on macOS, keeps the backslash of an escaped "}".
+        repository='{"url":"https://git.stub.invalid/group/project.git","username":"reader","password":"stub-repository-token"}'
+        printf '%s\n' "${STUB_REPOSITORY_SECRET:-$repository}"
+        ;;
+      *) printf '%s\n' '{"client_id":"stub-client","client_secret":"stub-secret-value"}' ;;
+    esac
+    ;;
+  "secretsmanager put-secret-value")
+    [[ "${STUB_SECRET_WRITE_FAILS:-}" == true ]] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }
+    for arg in "$@"; do
+      if [[ "$arg" == file://* ]]; then cat "${arg#file://}" >"$STUB_STDIN.stored"; fi
+    done
+    ;;
+  "resourcegroupstaggingapi get-resources")
+    [[ "${STUB_TAG_READ_FAILS:-}" == true ]] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }
+    case "$*" in
+      *"Key=api.openshift.com/id,"*) cat "$STUB_TAGGED_BY_ID_JSON" ;;
+      *) cat "$STUB_TAGGED_JSON" ;;
+    esac
+    ;;
+  "ec2 describe-"*)
+    # Each name in STUB_STANDING stands. "<id>=<state>" gives it a state, and "<id>=" an empty list. Every other name is gone.
+    [[ "${STUB_EC2_READ_FAILS:-}" == true ]] && { echo "An error occurred (UnauthorizedOperation) when calling the operation" >&2; exit 254; }
+    # Which machines and endpoints carry the cluster's ID or its name? STUB_RUNNING_TAG names one of the two tags.
+    if [[ "$*" == *"Name=tag:api.openshift.com/id,Values=stubclusterid"* || "$*" == *"Name=tag:cluster,Values=demo"* ]]; then
+      # STUB_LISTED_LATE=true: a new cluster's first machine is not there yet at the first look.
+      if [[ -n "${STUB_EC2_ANSWER+x}" ]]; then printf '%s\n' "$STUB_EC2_ANSWER"; exit 0; fi
+      if [[ "${STUB_LISTED_LATE:-}" == true && "$(grep -c "^aws ec2 $2 .*Name=tag:cluster,Values=demo" "$STUB_LOG")" -lt 2 ]]; then echo '[]'; exit 0; fi
+      if [[ "$2" == "${STUB_RUNNING_KIND:-none}" && "$*" == *"Name=tag:${STUB_RUNNING_TAG:-}"* ]]; then
+        jq -nc --arg id "${STUB_RUNNING:-}" '[$id]'
+      else
+        echo '[]'
+      fi
+      exit 0
+    fi
+    # Whose is a group? Only a name in STUB_SERVICE_GROUPS carries the service's tag with the cluster's ID.
+    if [[ "$*" == *"Key=='api.openshift.com/id' && Value=='stubclusterid'"* ]]; then
+      if [[ " ${STUB_SERVICE_GROUPS:-} " == *" $4 "* ]]; then echo "vpc-stub1"; fi
+      exit 0
+    fi
+    for standing in ${STUB_STANDING:-}; do
+      [[ "$4" == "${standing%%=*}" ]] || continue
+      if [[ -n "${STUB_STATE_ANSWER+x}" ]]; then printf '%s\n' "$STUB_STATE_ANSWER"; else jq -nc --arg state "${standing#*=}" '[$state | select(. != "")]'; fi
+      exit 0
+    done
+    echo "An error occurred (InvalidThing.NotFound) when calling the operation: The ID '$4' does not exist" >&2
+    exit 254
+    ;;
+  "s3api get-object")
+    # The answer has the form of the real program. STUB_PLAN_AGE is the plan's age in minutes, or "none".
+    # The bytes and the time come in one answer, as with the real program.
+    [[ "$*" == *"--bucket stub-bucket --key plans/"*"/tfplan --query LastModified --output text "*/tfplan ]] || { echo "stub aws: unexpected question $*" >&2; exit 9; }
+    words="$*" key="${words#* --key }" from="$STUB_S3_DIR/stub-bucket/${key%% *}"
+    [[ -f "$from" ]] || { echo "An error occurred (AccessDenied) when calling the GetObject operation: Access Denied" >&2; exit 254; }
+    cp "$from" "${*: -1}"
+    [[ "${STUB_PLAN_AGE:-}" == none ]] && { echo None; exit 0; }
+    jq -nr --argjson age "${STUB_PLAN_AGE:-3}" 'now - $age * 60 | todate | sub("Z"; "+00:00")'
+    ;;
+  "s3 cp" | "s3 rm")
+    # The two places are the last two words of a copy, and the last word of a removal.
+    place() { if [[ "$1" == s3://* ]]; then printf '%s/%s' "$STUB_S3_DIR" "${1#s3://}"; else printf '%s' "$1"; fi; }
+    if [[ "$2" == rm ]]; then
+      [[ "${STUB_S3_REMOVE_FAILS:-}" == true ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
+      rm -f "$(place "${*: -1}")"
+    else
+      from="$(place "${*: -2:1}")" to="$(place "${*: -1}")"
+      [[ -f "$from" ]] || { echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; exit 1; }
+      if [[ "$to" == - ]]; then cat "$from"; else mkdir -p "$(dirname "$to")" && cp "$from" "$to"; fi
+    fi
+    ;;
+  *) echo "stub aws: unexpected command $*" >&2 && exit 9 ;;
+esac

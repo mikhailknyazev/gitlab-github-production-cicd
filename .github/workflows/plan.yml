@@ -1,0 +1,83 @@
+# Purpose: run 1 of 2 on GitHub. It makes a plan for one cluster, checks it, and saves it in the
+# state bucket under its checksum. It signs in as the plan role and changes no cluster.
+# Common failure: a plan run that signs in as the role that may also apply. A plan is started
+# often and by more people; it must not hold the means to change a cluster.
+name: plan
+
+on:
+  workflow_dispatch:
+    inputs:
+      cluster:
+        description: Cluster to plan, as named under clusters/
+        type: choice
+        options: [demo]
+        required: true
+
+# No rights in GitHub until a job asks for them.
+permissions: {}
+
+# One plan run at a time for one cluster. Plans have a group of their own: GitHub keeps only one
+# waiting run in a group, so a plan in the group of apply and destroy could push a waiting
+# destroy out of the queue. Terraform's state lock still keeps a plan away from a running apply.
+# The dot cannot appear in a cluster's name, so no cluster's own group has this name.
+concurrency:
+  group: cluster-${{ inputs.cluster }}.plan
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for its identity token; it grants nothing else
+    env:
+      PATH: /usr/local/bin:/usr/bin:/bin
+      CLUSTER: ${{ inputs.cluster }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      ROLE_SET_NAME: ${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}
+      STATE_REGION: ${{ vars.AWS_REGION }}
+      RED_HAT_PLAN_SECRET_ID: ${{ vars.RED_HAT_PLAN_SECRET_ID }}
+      MAX_WORKERS: ${{ vars.MAX_WORKERS }}
+      ALLOWED_INSTANCE_TYPES: ${{ vars.ALLOWED_INSTANCE_TYPES }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the name, the branch and the person, in this job
+        env:
+          LIFECYCLE_ACTORS: ${{ vars.LIFECYCLE_ACTORS }}
+        run: scripts/guard.sh github
+      - name: Install the pinned tools
+        run: |
+          scripts/install-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          echo "PLAN_DIR=$RUNNER_TEMP/plan" >> "$GITHUB_ENV"
+      - name: Sign in to AWS as the plan role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          audience: urn:${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}:plan
+          role-duration-seconds: 3600
+          role-session-name: plan-${{ github.run_id }}-${{ github.run_attempt }}
+      # The script asks GitHub whether this commit is still the newest on main. The job's own
+      # token can read the repository and nothing else, and only this step holds it.
+      - name: Plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/run.sh "$CLUSTER.plan" github
+      - name: Say what the apply run needs
+        run: |
+          # The plan file is in the state bucket. Only the gate's report and the checksum are shown.
+          {
+            echo "### Plan for \`$CLUSTER\`"
+            echo
+            echo '```text'
+            cat "$PLAN_DIR/gate.txt"
+            echo '```'
+            echo
+            echo "To apply exactly this plan, start the **apply** workflow with:"
+            echo
+            echo "- plan_sha256: \`$(cat "$PLAN_DIR/tfplan.sha256")\`"
+          } >> "$GITHUB_STEP_SUMMARY"

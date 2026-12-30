@@ -1,0 +1,212 @@
+# Purpose: a person starts the GitLab lifecycle in the UI or through the authenticated Pipelines
+# API on the protected default branch and names one cluster. Plan runs on its own and apply waits
+# for a person. Bootstrap and verify follow a good apply. Destroy is offered from the start.
+# The checksum for apply and the confirmation for destroy are job inputs, typed when a person
+# runs the job. This example uses GitLab 19.6 with GitLab Runner 18.9 or later.
+# Common failure: a lifecycle job without the runner's tag or without the rule below. It can then
+# run on a runner, or for a branch, that was never meant to hold a cloud role.
+
+spec:
+  inputs:
+    cluster:
+      regex: ^([a-z][-a-z0-9]{1,18}[a-z0-9])?$
+    default_branch:
+      regex: ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$
+    project_url:
+      regex: '^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9_.-]+){2,}$'
+---
+.lifecycle:
+  # Pin a Linux image with sh, Bash, /usr/bin/printenv, curl, unzip, tar, make, jq and Git by digest.
+  image:
+    name: "<registry>/<image>@sha256:<digest>"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ ! -x /usr/bin/printenv ]; then
+          printf '%s\n' 'Stopped: the job image needs /usr/bin/printenv.' >&2
+          exit 1
+        fi
+        for startup_name in BASH_ENV ENV SHELLOPTS BASHOPTS PS4; do
+          if /usr/bin/printenv "$startup_name" >/dev/null; then
+            printf 'Stopped: %s was supplied before the runner shell.\n' "$startup_name" >&2
+            exit 1
+          fi
+        done
+        export PATH=/usr/local/bin:/usr/bin:/bin
+        exec "$@"
+      - --
+  # Give the runner with this tag a new machine for each job. On a shared machine, Docker's cache volumes or a
+  # cache_dir can carry files from one job to the next.
+  tags: [lifecycle]
+  # One job at a time for one cluster, across all pipelines of the project.
+  resource_group: cluster-$[[ inputs.cluster ]]
+  # An authenticated UI or API start on the protected default branch, with a named cluster.
+  rules:
+    - if: >-
+        ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+        && $CI_COMMIT_BRANCH == "$[[ inputs.default_branch ]]"
+        && $CI_COMMIT_REF_PROTECTED == "true" && "$[[ inputs.cluster ]]" != ""
+  # Your values go here: the Region, the state bucket, the name of the set of roles and the AWS account. If you
+  # change ROLE_SET_NAME, change the five "aud: urn:cluster-lifecycle:" lines below too.
+  before_script:
+    - >-
+      source scripts/gitlab-guard.sh '$[[ inputs.cluster ]]' '$[[ inputs.default_branch ]]'
+      '$[[ inputs.project_url ]]' || exit 1
+    - >-
+      export AWS_REGION=us-east-1 STATE_REGION=us-east-1
+      STATE_BUCKET=example-rosa-state ROLE_SET_NAME=cluster-lifecycle
+    - HOME="$(mktemp -d /tmp/rosa-ci-home.XXXXXXXX)"
+    - export HOME
+    - role_prefix="arn:aws:iam::123456789012:role/$ROLE_SET_NAME"
+    - tools_dir="$(mktemp -d /tmp/rosa-ci-tools.XXXXXXXX)/bin"
+    - scripts/install-tools.sh "$tools_dir"
+    - export PATH="$tools_dir:/usr/local/bin:/usr/bin:/bin"
+
+plan:
+  extends: .lifecycle
+  stage: plan
+  timeout: 15m
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: urn:cluster-lifecycle:plan
+  script:
+    - source scripts/gitlab-sign-in.sh "$role_prefix-plan" 3600
+    - export RED_HAT_PLAN_SECRET_ID=red-hat-plan
+    # The plan goes to the state bucket, under IAM. It is not an artifact: a job token can
+    # fetch any artifact of its project, so GitLab cannot keep a plan's secrets from a job.
+    - >-
+      scripts/run.sh '$[[ inputs.cluster ]].plan' gitlab
+      '$[[ inputs.default_branch ]]' '$[[ inputs.project_url ]]'
+
+apply:
+  extends: .lifecycle
+  stage: apply
+  # Two 60-minute provider waits and 40 minutes for setup and state handling.
+  timeout: 160m
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: urn:cluster-lifecycle:deploy
+  # AWS gives the deploy role only to a job with the tier "production" in its token. So keep it, for test
+  # clusters too. "action: prepare" means that GitLab records no deployment and asks no approver. Take it out
+  # only if GitLab Premium should ask for an approval (docs/design/other-forges.md).
+  environment:
+    name: cluster-lifecycle
+    deployment_tier: production
+    action: prepare
+  rules:
+    - if: >-
+        ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+        && $CI_COMMIT_BRANCH == "$[[ inputs.default_branch ]]"
+        && $CI_COMMIT_REF_PROTECTED == "true" && "$[[ inputs.cluster ]]" != ""
+      when: manual
+      allow_failure: false
+  manual_confirmation: "Apply the saved plan that you read? Give its checksum in the input plan_sha256."
+  inputs:
+    plan_sha256:
+      description: "Checksum that the plan job printed, for the plan that you have read"
+      default: ""
+      regex: ^([0-9a-f]{64})?$
+  needs:
+    - job: plan
+      artifacts: false
+  script:
+    - &deploy_sign_in source scripts/gitlab-sign-in.sh "$role_prefix-deploy" 10800
+    - &deploy_secret export RED_HAT_DEPLOY_SECRET_ID=red-hat-deploy
+    # The checksum comes from the person who runs this job. The script fetches the plan with that
+    # checksum from the state bucket, and refuses to run without it.
+    - export PLAN_SHA256='${{ job.inputs.plan_sha256 }}'
+    - >-
+      scripts/run.sh '$[[ inputs.cluster ]].apply' gitlab
+      '$[[ inputs.default_branch ]]' '$[[ inputs.project_url ]]'
+
+bootstrap:
+  extends: .lifecycle
+  stage: bootstrap
+  # Register a separate protected runner with this tag and access to the cluster API.
+  tags: [cluster-access]
+  # The access role reads the state, the administrator's sign-in and the repository credential.
+  # It cannot write state, change a secret, touch IAM or reach the Red Hat credential.
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: urn:cluster-lifecycle:access
+    # What the cluster itself accepts when its file sets sign_in. Without that input nobody uses it.
+    GITLAB_CLUSTER_TOKEN:
+      aud: urn:rosa-cluster:$[[ inputs.cluster ]]
+  # The ten waits of the script can add up to 95 minutes, and with sign_in the twelve waits to 99.
+  # The session outlasts the job. The cluster's token lives exactly as long as this limit.
+  timeout: 100m
+  # After a good apply, with no click. The saved plan is not needed any more.
+  needs:
+    - job: apply
+      artifacts: false
+  script:
+    - source scripts/gitlab-sign-in.sh "$role_prefix-access" 7200
+    # For a private project, take the "# " away and name Argo CD's secret (README-example.md, step 2):
+    # - export GITOPS_REPO_SECRET_ID=<secret-name>
+    # This job talks to the cluster's own API. The access runner must be able to reach it.
+    - >-
+      scripts/run.sh '$[[ inputs.cluster ]].bootstrap' gitlab
+      '$[[ inputs.default_branch ]]' '$[[ inputs.project_url ]]'
+
+verify:
+  extends: .lifecycle
+  stage: verify
+  tags: [cluster-access]
+  # The three waits of the script can add up to 35 minutes. This job changes nothing, so when a cluster
+  # answers too slowly, start it again.
+  timeout: 45m
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: urn:cluster-lifecycle:access
+    # What the cluster itself accepts when its file sets sign_in. Without that input nobody uses it.
+    GITLAB_CLUSTER_TOKEN:
+      aud: urn:rosa-cluster:$[[ inputs.cluster ]]
+  needs:
+    - job: bootstrap
+      artifacts: false
+  script:
+    - source scripts/gitlab-sign-in.sh "$role_prefix-access" 3600
+    - >-
+      scripts/run.sh '$[[ inputs.cluster ]].verify' gitlab
+      '$[[ inputs.default_branch ]]' '$[[ inputs.project_url ]]'
+
+destroy:
+  extends: .lifecycle
+  stage: destroy
+  # The provider can wait up to 90 minutes for the deletion, and the check for leftovers ten more. The job must
+  # end before its AWS session of three hours does.
+  timeout: 170m
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: urn:cluster-lifecycle:deploy
+  # AWS gives the deploy role only to a job with the tier "production" in its token. So keep it, for test
+  # clusters too. "action: prepare" means that GitLab records no deployment and asks no approver. Take it out
+  # only if GitLab Premium should ask for an approval (docs/design/other-forges.md).
+  environment:
+    name: cluster-lifecycle
+    deployment_tier: production
+    action: prepare
+  rules:
+    - if: >-
+        ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+        && $CI_COMMIT_BRANCH == "$[[ inputs.default_branch ]]"
+        && $CI_COMMIT_REF_PROTECTED == "true" && "$[[ inputs.cluster ]]" != ""
+      when: manual
+      allow_failure: true
+  manual_confirmation: "Destroy this cluster? Give the input confirm as: destroy <cluster-name>"
+  inputs:
+    confirm:
+      description: "Type: destroy <cluster-name>"
+      default: ""
+      regex: ^(destroy [a-z][-a-z0-9]{1,18}[a-z0-9])?$
+  # No dependency on plan or apply: destroy matters most after one of them has failed.
+  needs: []
+  script:
+    - *deploy_sign_in
+    - *deploy_secret
+    # The sentence comes from the person who runs this job. The script refuses to run without it.
+    - export CONFIRM='${{ job.inputs.confirm }}'
+    - >-
+      scripts/run.sh '$[[ inputs.cluster ]].destroy' gitlab
+      '$[[ inputs.default_branch ]]' '$[[ inputs.project_url ]]'

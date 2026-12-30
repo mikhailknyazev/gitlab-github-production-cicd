@@ -1,0 +1,91 @@
+# Purpose: the same quality gate as a Tekton pipeline run, for teams that already use OpenShift
+# Pipelines. Pipelines as Code starts it for each pull or merge request into main.
+# Common failure: expecting the forge's conveniences. Here the clone, the shared storage and the
+# deadline are all declared, because every task is a separate pod on your worker nodes.
+#
+# Nothing in this repository uses this file. To use it, copy it into a .tekton/ folder at the root of
+# the repository, put your job image into it, and follow "Try the quality gate on Tekton" in
+# docs/design/argo-cd-and-tekton.md.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: check
+  annotations:
+    pipelinesascode.tekton.dev/on-event: "[pull_request]"
+    pipelinesascode.tekton.dev/on-target-branch: "[main]"
+    pipelinesascode.tekton.dev/task: "git-clone"
+spec:
+  timeouts:
+    pipeline: 20m
+  # A pod gets a token for the cluster's API unless it says no. The quality gate must hold no
+  # credential, and scripts/no-credentials.sh stops when it finds that token.
+  taskRunTemplate:
+    podTemplate:
+      automountServiceAccountToken: false
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+    # The sign-in for the clone. Pipelines as Code makes this secret for each run; without it, a
+    # private repository cannot be read.
+    - name: repository-sign-in
+      secret:
+        secretName: "{{ git_auth_secret }}"
+  pipelineSpec:
+    workspaces:
+      - name: source
+      - name: repository-sign-in
+    tasks:
+      - name: fetch
+        taskRef:
+          name: git-clone
+        params:
+          - name: url
+            value: "{{ repo_url }}"
+          - name: revision
+            value: "{{ revision }}"
+        workspaces:
+          - name: output
+            workspace: source
+          - name: basic-auth
+            workspace: repository-sign-in
+      - name: check
+        runAfter: [fetch]
+        workspaces:
+          - name: source
+            workspace: source
+        taskSpec:
+          workspaces:
+            - name: source
+          steps:
+            - name: make-check
+              # The same kind of image as in .gitlab-ci.yml, pinned by digest.
+              image: "<registry>/<image>@sha256:<digest>"
+              workingDir: $(workspaces.source.path)
+              env:
+                # Some images name a kubeconfig in this variable, also when no file is there. The guard
+                # below refuses the name alone, so it is emptied here.
+                - name: KUBECONFIG
+                  value: ""
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                # First in the home that the image brings, so that a sign-in inside the image is found.
+                scripts/no-credentials.sh
+                # OpenShift runs the pod as a user that the image does not know, so it needs a home folder
+                # of its own. The clone can belong to another user, and it lies on a small shared disk. So
+                # the gate works on a copy, and one cache holds the providers, which are about 4 GB in all.
+                HOME="$(mktemp -d)"
+                export HOME TF_PLUGIN_CACHE_DIR="$HOME/providers"
+                mkdir "$TF_PLUGIN_CACHE_DIR"
+                cp -R . "$HOME/repository"
+                cd "$HOME/repository"
+                scripts/install-tools.sh "$HOME/tools"
+                scripts/install-scanners.sh "$HOME/scanners"
+                export PATH="$HOME/tools:$HOME/scanners/bin:$PATH"
+                scripts/no-credentials.sh
+                make check

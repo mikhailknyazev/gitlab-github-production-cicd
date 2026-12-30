@@ -1,0 +1,22 @@
+# Purpose: the one Application that the bootstrap job creates. It tells Argo CD which folder of
+# which repository describes this cluster. Everything else arrives through Git.
+# Common failure: automated sync without prune and selfHeal. A deleted file then stays in the
+# cluster, and a manual change stays until somebody notices it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cluster-config
+  namespace: openshift-gitops
+spec:
+  project: default
+  source:
+    repoURL: <url-of-this-repository>
+    targetRevision: main
+    path: clusters/demo-public/gitops
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openshift-gitops
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

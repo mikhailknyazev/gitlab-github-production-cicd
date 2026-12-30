@@ -1,0 +1,306 @@
+{
+  "format_version": "1.2",
+  "variables": {
+    "cluster_name": {
+      "value": "demo"
+    }
+  },
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "rhcs_cluster_rosa_hcp.this",
+          "type": "rhcs_cluster_rosa_hcp",
+          "values": {
+            "name": "demo",
+            "cloud_region": "<region>",
+            "aws_subnet_ids": [
+              "subnet-a",
+              "subnet-b",
+              "subnet-c"
+            ],
+            "availability_zones": [
+              "<region>a",
+              "<region>b",
+              "<region>c"
+            ],
+            "private": true,
+            "replicas": 3,
+            "compute_machine_type": "m7i.xlarge",
+            "create_admin_user": true,
+            "tags": {
+              "cluster": "demo"
+            },
+            "version": "4.22.9",
+            "upgrade_acknowledgements_for": null,
+            "delete_protection": true
+          }
+        },
+        {
+          "address": "rhcs_hcp_machine_pool.workers[\"workers-0\"]",
+          "type": "rhcs_hcp_machine_pool",
+          "values": {
+            "name": "workers-0",
+            "subnet_id": "subnet-a",
+            "replicas": 1,
+            "auto_repair": true,
+            "autoscaling": {
+              "enabled": false,
+              "max_replicas": null,
+              "min_replicas": null
+            },
+            "version": null,
+            "current_version": "4.22.9",
+            "upgrade_acknowledgements_for": null,
+            "aws_node_pool": {
+              "instance_type": "m7i.xlarge"
+            }
+          }
+        },
+        {
+          "address": "rhcs_hcp_machine_pool.workers[\"workers-1\"]",
+          "type": "rhcs_hcp_machine_pool",
+          "values": {
+            "name": "workers-1",
+            "subnet_id": "subnet-b",
+            "replicas": 1,
+            "auto_repair": true,
+            "autoscaling": {
+              "enabled": false,
+              "max_replicas": null,
+              "min_replicas": null
+            },
+            "version": null,
+            "current_version": "4.22.9",
+            "upgrade_acknowledgements_for": null,
+            "aws_node_pool": {
+              "instance_type": "m7i.xlarge"
+            }
+          }
+        },
+        {
+          "address": "rhcs_hcp_machine_pool.workers[\"workers-2\"]",
+          "type": "rhcs_hcp_machine_pool",
+          "values": {
+            "name": "workers-2",
+            "subnet_id": "subnet-c",
+            "replicas": 1,
+            "auto_repair": true,
+            "autoscaling": {
+              "enabled": false,
+              "max_replicas": null,
+              "min_replicas": null
+            },
+            "version": null,
+            "current_version": "4.22.9",
+            "upgrade_acknowledgements_for": null,
+            "aws_node_pool": {
+              "instance_type": "m7i.xlarge"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "rhcs_cluster_rosa_hcp.this",
+      "mode": "managed",
+      "type": "rhcs_cluster_rosa_hcp",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "name": "demo",
+          "cloud_region": "<region>",
+          "aws_subnet_ids": [
+            "subnet-a",
+            "subnet-b",
+            "subnet-c"
+          ],
+          "availability_zones": [
+            "<region>a",
+            "<region>b",
+            "<region>c"
+          ],
+          "private": true,
+          "replicas": 3,
+          "compute_machine_type": "m7i.xlarge",
+          "create_admin_user": true,
+          "tags": {
+            "cluster": "demo"
+          },
+          "version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "delete_protection": true
+        },
+        "after_unknown": {
+          "aws_subnet_ids": [
+            false,
+            false,
+            false
+          ],
+          "availability_zones": [
+            false,
+            false,
+            false
+          ],
+          "tags": {},
+          "current_version": true
+        }
+      }
+    },
+    {
+      "address": "rhcs_hcp_machine_pool.workers[\"workers-0\"]",
+      "mode": "managed",
+      "type": "rhcs_hcp_machine_pool",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "cluster": "<cluster-id>",
+          "name": "workers-0",
+          "subnet_id": "subnet-a",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "max_replicas": null,
+            "min_replicas": null
+          },
+          "version": null,
+          "current_version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge"
+          }
+        },
+        "after": {
+          "name": "workers-0",
+          "subnet_id": "subnet-a",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "max_replicas": null,
+            "min_replicas": null
+          },
+          "version": null,
+          "current_version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge"
+          }
+        },
+        "after_unknown": {
+          "cluster": true,
+          "autoscaling": {},
+          "aws_node_pool": {}
+        }
+      }
+    },
+    {
+      "address": "rhcs_hcp_machine_pool.workers[\"workers-1\"]",
+      "mode": "managed",
+      "type": "rhcs_hcp_machine_pool",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "cluster": "<cluster-id>",
+          "name": "workers-1",
+          "subnet_id": "subnet-b",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "max_replicas": null,
+            "min_replicas": null
+          },
+          "version": null,
+          "current_version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge"
+          }
+        },
+        "after": {
+          "name": "workers-1",
+          "subnet_id": "subnet-b",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "max_replicas": null,
+            "min_replicas": null
+          },
+          "version": null,
+          "current_version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge"
+          }
+        },
+        "after_unknown": {
+          "cluster": true,
+          "autoscaling": {},
+          "aws_node_pool": {}
+        }
+      }
+    },
+    {
+      "address": "rhcs_hcp_machine_pool.workers[\"workers-2\"]",
+      "mode": "managed",
+      "type": "rhcs_hcp_machine_pool",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "cluster": "<cluster-id>",
+          "name": "workers-2",
+          "subnet_id": "subnet-c",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "max_replicas": null,
+            "min_replicas": null
+          },
+          "version": null,
+          "current_version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge"
+          }
+        },
+        "after": {
+          "name": "workers-2",
+          "subnet_id": "subnet-c",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "max_replicas": null,
+            "min_replicas": null
+          },
+          "version": null,
+          "current_version": "4.22.9",
+          "upgrade_acknowledgements_for": null,
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge"
+          }
+        },
+        "after_unknown": {
+          "cluster": true,
+          "autoscaling": {},
+          "aws_node_pool": {}
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+# Apply calls this workflow after it has applied the reviewed plan. The AWS access role trusts
+# this file on main, and the deploy role excludes it.
+name: cluster access
+
+on:
+  workflow_call:
+    inputs:
+      cluster:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  bootstrap:
+    # Where this job runs, in this order. A machine that takes jobs again and again is none of them:
+    # any workflow on any branch could name its label, and each job would find what the last one left.
+    #   CLUSTER_API_CODEBUILD  the project of terraform/github-runner: AWS starts one container in the
+    #                          cluster's network for this one job. For a private cluster API.
+    #   CLUSTER_API_RUNNER     the label of a single-use runner that you start in another way.
+    #   neither                a hosted runner. It reaches only a public cluster API.
+    runs-on: ${{ vars.CLUSTER_API_CODEBUILD && format('codebuild-{0}-{1}-{2}', vars.CLUSTER_API_CODEBUILD, github.run_id, github.run_attempt) || vars.CLUSTER_API_RUNNER || 'ubuntu-24.04' }}
+    # The waits of the script can add up to 95 minutes, and with sign_in to 99. The session below outlasts the job.
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PATH: /usr/local/bin:/usr/bin:/bin
+      CLUSTER: ${{ inputs.cluster }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_REGION: ${{ vars.AWS_REGION }}
+      # Optional: the secret that holds Argo CD's read-only credential for a private repository.
+      GITOPS_REPO_SECRET_ID: ${{ vars.GITOPS_REPO_SECRET_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the name, the branch and the person, in this job
+        env:
+          LIFECYCLE_ACTORS: ${{ vars.LIFECYCLE_ACTORS }}
+        run: scripts/guard.sh github
+      - name: Install the pinned tools
+        run: |
+          scripts/install-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      # The access role reads the state, the administrator's sign-in and the repository credential.
+      # It cannot write state, change a secret, touch IAM or reach the Red Hat credential.
+      - name: Sign in to AWS as the access role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.ACCESS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          audience: urn:${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}:access
+          role-duration-seconds: 7200
+          role-session-name: bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Hand the cluster to Git
+        run: scripts/run.sh "$CLUSTER.bootstrap" github
+
+  verify:
+    needs: bootstrap
+    # The same runner choice as bootstrap, for the same reason.
+    runs-on: ${{ vars.CLUSTER_API_CODEBUILD && format('codebuild-{0}-{1}-{2}', vars.CLUSTER_API_CODEBUILD, github.run_id, github.run_attempt) || vars.CLUSTER_API_RUNNER || 'ubuntu-24.04' }}
+    # The three waits of the script can add up to 35 minutes. This job changes nothing, so when a cluster
+    # answers too slowly, start it again.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PATH: /usr/local/bin:/usr/bin:/bin
+      CLUSTER: ${{ inputs.cluster }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the name, the branch and the person, in this job
+        env:
+          LIFECYCLE_ACTORS: ${{ vars.LIFECYCLE_ACTORS }}
+        run: scripts/guard.sh github
+      - name: Install the pinned tools
+        run: |
+          scripts/install-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Sign in to AWS as the access role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.ACCESS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          audience: urn:${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}:access
+          role-duration-seconds: 3600
+          role-session-name: verify-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Read what was built, and change nothing
+        run: scripts/run.sh "$CLUSTER.verify" github

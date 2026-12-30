@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# A stand-in for oc, used only by tests/lifecycle/run.sh. It records each call and answers from
+# small files. What arrives on standard input is kept apart, so that a test can prove that a
+# secret went through the pipe and not through the command line.
+set -euo pipefail
+echo "oc $*" >>"$STUB_LOG"
+# The temporary administrator of a cluster without a password. Its file is kept, and so is what it applies.
+if [[ "${1:-}" == --kubeconfig ]]; then
+  echo "$2" >>"$STUB_STDIN.places"
+  cp "$2" "$STUB_STDIN.first" && cat >"$STUB_STDIN.right" && echo "$2" >>"$STUB_STDIN.files"
+  [[ "${STUB_FIRST_ENDED:-}" == true ]] && { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
+  [[ "${STUB_RIGHT_LOST:-}" == true ]] || touch "$STUB_STDIN.given"
+  echo "clusterrolebinding created" && exit 0
+fi
+# What must be gone by now: the job's token in the environment, and later the temporary administrator's file.
+[[ -z "${GITLAB_CLUSTER_TOKEN:-}" ]] || echo "left: the token in the environment" >>"$STUB_LOG"
+if [[ "${1:-} ${2:-}" == "get nodes" && -e "$STUB_STDIN.places" ]]; then
+  while IFS= read -r place; do
+    [[ "$place" == "$KUBECONFIG" || ! -e "$place" ]] || echo "left: the temporary administrator's file" >>"$STUB_LOG"
+  done <"$STUB_STDIN.places"
+fi
+# On GitHub the sign-in file names a program instead of a token, and oc runs it at each call.
+if [[ -n "${KUBECONFIG:-}" ]] && jq -e '.users[0].user.exec' "$KUBECONFIG" >/dev/null 2>&1; then
+  # Not mapfile: Bash 3.2, the one on macOS, does not have it.
+  program=()
+  while IFS= read -r word; do program+=("$word"); done < <(jq -r '.users[0].user.exec | .command, .args[]' "$KUBECONFIG")
+  given="$("${program[@]}")" || { echo "error: You must be logged in to the server (getting credentials failed)" >&2; exit 1; }
+  [[ "$(jq -r '[.apiVersion, .kind, .status.expirationTimestamp, .status.token] | join(" ")' <<<"$given")" == \
+    "client.authentication.k8s.io/v1 ExecCredential 2025-12-25T02:32:50Z stub-id-token."*".stub" ]] ||
+    { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
+  echo "a token of its own" >>"$STUB_STDIN.tokens"
+fi
+new_look() { # Argo CD takes the mark away and writes its new answer
+  local shows="${STUB_LOOK_SHOWS:-}"
+  [[ -n "$shows" ]] || shows='{}'
+  jq --argjson shows "$shows" 'if .metadata.annotations["argocd.argoproj.io/refresh"] 
+    then del(.metadata.annotations["argocd.argoproj.io/refresh"]) * {status: {reconciledAt: (.status.reconciledAt // "2026-01-01T00:00:00Z" | fromdate + 1 | todate)}} * $shows else . end' \
+    "$STUB_APPLICATION_JSON" >"$STUB_APPLICATION_JSON.new" && mv "$STUB_APPLICATION_JSON.new" "$STUB_APPLICATION_JSON"
+}
+replaced() { # somebody has deleted the Application and created it again, and Argo CD has looked at the new one
+  printf '%s\n' "$(jq '.metadata = {uid: "stubother", resourceVersion: "9", annotations: {stub: "applied"}}
+    | .status.reconciledAt = "2026-01-01T00:01:00Z"' "$STUB_APPLICATION_JSON")" >"$STUB_APPLICATION_JSON"
+}
+# Somebody asks Argo CD to look at Git again, with a JSON patch: all its tests hold, or the cluster changes nothing.
+# Argo CD looks at once, and its new answer is the old one with $STUB_LOOK_SHOWS over it.
+# STUB_LOOK_LATE=true: only after the next read of the object. STUB_NO_LOOK=true: never.
+# STUB_MARK_LOST=true: never either, but somebody takes the mark away. STUB_OTHER_LOOK=true: a look that ran already ends.
+# STUB_BETWEEN=question or replacement: that comes first, before the first question. Argo CD answers it before the next read.
+# STUB_BETWEEN=look: Argo CD looks by itself before the first question.
+# STUB_REPLACED=true: the Application is created anew after the question.
+question() {
+  local first=false
+  [[ "$(grep -c '^oc patch application' "$STUB_LOG")" != 1 ]] || first=true
+  if [[ "$first ${STUB_BETWEEN:-}" == "true replacement" ]]; then replaced; fi
+  if [[ "$first ${STUB_BETWEEN:-}" == "true look" ]]; then
+    printf '%s\n' "$(jq '.status.reconciledAt = "2026-01-01T00:00:30Z"' "$STUB_APPLICATION_JSON")" >"$STUB_APPLICATION_JSON"
+  fi
+  if [[ "$first ${STUB_BETWEEN:-}" == "true question" ]]; then
+    printf '%s\n' "$(jq '.metadata.annotations["argocd.argoproj.io/refresh"] = "normal"' "$STUB_APPLICATION_JSON")" >"$STUB_APPLICATION_JSON"
+  fi
+  if jq --argjson steps "$1" 'reduce $steps[] as $step (.; ($step.path | ltrimstr("/") | split("/") | map(gsub("~1"; "/"))) as $at
+      | if getpath($at[:-1]) == null then error("no place")
+        elif $step.op == "test" and getpath($at) == $step.value then .
+        elif $step.op == "add" then setpath($at; $step.value) else error("refused") end)' \
+    "$STUB_APPLICATION_JSON" >"$STUB_APPLICATION_JSON.new" 2>/dev/null; then
+    mv "$STUB_APPLICATION_JSON.new" "$STUB_APPLICATION_JSON"
+  else
+    [[ "$first ${STUB_BETWEEN:-}" != "true question" ]] || new_look
+    echo "The request is invalid: the server rejected our request due to an error in our request" >&2
+    exit 1
+  fi
+  [[ "${STUB_REPLACED:-}" != true ]] || replaced
+  [[ "${STUB_MARK_LOST:-}" != true ]] || printf '%s\n' "$(jq 'del(.metadata.annotations["argocd.argoproj.io/refresh"])' "$STUB_APPLICATION_JSON")" >"$STUB_APPLICATION_JSON"
+  [[ "${STUB_OTHER_LOOK:-}" != true ]] || printf '%s\n' "$(jq '.status.reconciledAt |= (fromdate + 1 | todate)' "$STUB_APPLICATION_JSON")" >"$STUB_APPLICATION_JSON"
+  [[ "${STUB_NO_LOOK:-}${STUB_LOOK_LATE:-}${STUB_MARK_LOST:-}${STUB_OTHER_LOOK:-}" == true ]] || new_look
+}
+case "${1:-} ${2:-}" in
+  "auth whoami")
+    echo "$KUBECONFIG" >>"$STUB_STDIN.places"
+    cp "$KUBECONFIG" "$STUB_STDIN.job" && echo "$KUBECONFIG" >>"$STUB_STDIN.files"
+    if [[ -n "${GITLAB_CLUSTER_TOKEN:-}" ]]; then touch "$STUB_STDIN.token-in-environment"; fi
+    [[ "${STUB_LOGIN_REFUSES:-}" == true ]] && { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
+    printf '%s' "${STUB_KNOWN_AS:-stub}"
+    ;;
+  "auth can-i")
+    [[ "${STUB_RIGHT_UNKNOWN:-}" == true ]] && { echo "Unable to connect to the server: i/o timeout" >&2; exit 1; }
+    if [[ -e "$STUB_STDIN.given" ]]; then echo yes; else echo "no${STUB_NO_REASON:-}" && exit 1; fi
+    ;;
+  "login "*)
+    cat >"$STUB_STDIN.login"
+    [[ "${STUB_LOGIN_REFUSES:-}" == true ]] && { echo "Login failed (401 Unauthorized)" >&2; exit 1; }
+    echo "Login successful."
+    ;;
+  "logout "*) echo "Logged out" ;;
+  # STUB_REPOSITORY_STORED=true: Argo CD has a repository credential from an earlier day. "odd": the answer names something else.
+  "get secret/cluster-config-repository")
+    [[ "${STUB_REPOSITORY_STORED:-}" != true ]] || printf 'cluster-config-repository/%s' 4711
+    [[ "${STUB_REPOSITORY_STORED:-}" != odd ]] || printf 'another/%s' 4711 ;;
+  "delete secret/cluster-config-repository") echo 'secret "cluster-config-repository" deleted' ;;
+  "create -f" | "replace -f")
+    [[ "$3" == - ]] || { echo "stub oc: only from the pipe" >&2 && exit 9; }
+    # The real program fails when it is asked to make what is there, or to replace what is not.
+    [[ "$1" == "$([[ "${STUB_REPOSITORY_STORED:-}" == true ]] && echo replace || echo create)" ]] || { echo "Error from server: wrong verb $1" >&2; exit 1; }
+    cat >"$STUB_STDIN.apply"
+    [[ -s "$STUB_STDIN.apply" ]] || { echo "error: no objects passed to $1" >&2; exit 1; }
+    # STUB_REPOSITORY_CHANGED=true: somebody changes the Secret after the script's look at it.
+    if [[ "${STUB_REPOSITORY_CHANGED:-}" == true && "$(jq -r .metadata.resourceVersion "$STUB_STDIN.apply")" == 4711 ]]; then
+      echo "Error from server (Conflict): the object has been modified" >&2 && exit 1
+    fi
+    [[ "${STUB_APPLY_REFUSES:-}" == true ]] && { echo "admission webhook denied: $(jq -r '.data[] | @base64d' "$STUB_STDIN.apply")" >&2; exit 1; }
+    echo "stub: $1"
+    ;;
+  "apply -f")
+    [[ "${STUB_APPLY_FAILS:-}" == true ]] && { echo "Unable to connect to the server: no such host" >&2; exit 1; }
+    if [[ "${*: -1}" == - ]]; then cat >"$STUB_STDIN.apply"; fi
+    echo "stub: applied ${*: -1}"
+    ;;
+  "wait argocd/openshift-gitops")
+    [[ "${STUB_GITOPS_MISSING:-}" == true ]] && { echo 'Error from server (NotFound): argocds "openshift-gitops" not found' >&2; exit 1; }
+    echo "argocd.argoproj.io/openshift-gitops condition met"
+    ;;
+  # Argo CD's own object is a file, and a patch changes it as the cluster would: each step in its order, or nothing.
+  # STUB_ARGOCD_CHANGED=true: before the first patch, somebody else changes the object.
+  "patch argocd/openshift-gitops")
+    [[ "$*" == *" --type=json "* ]] || { echo "stub oc: not a JSON patch" >&2 && exit 9; }
+    if [[ "${STUB_ARGOCD_CHANGED:-}" == true && "$(grep -c '^oc patch' "$STUB_LOG")" == 1 ]]; then
+      jq '.metadata.resourceVersion = "78" | .spec.repo.env += [{name: "ARGOCD_EXEC_TIMEOUT", value: "3m"}]' "$STUB_STDIN.argocd" >"$STUB_STDIN.argocd.new"
+      mv "$STUB_STDIN.argocd.new" "$STUB_STDIN.argocd"
+    fi
+    jq --argjson steps "${*: -1}" 'reduce $steps[] as $step (.;
+      ($step.path | split("/")[1:] | map(if test("^[0-9]+$") then tonumber else . end)) as $at
+      | if $step.op == "test" then if getpath($at) == $step.value then . else error("the object has changed") end
+        elif $step.op == "replace" then if getpath($at) == null then error("nothing to replace") else setpath($at; $step.value) end
+        elif $at[-1] == "-" then if getpath($at[:-1]) == null then error("no list") else setpath($at[:-1]; getpath($at[:-1]) + [$step.value]) end
+        elif getpath($at[:-1]) == null then error("no place") else setpath($at; $step.value) end)' \
+      "$STUB_STDIN.argocd" >"$STUB_STDIN.argocd.new" 2>/dev/null ||
+      { echo "The request is invalid: the server rejected our request due to an error in our request" >&2; exit 1; }
+    mv "$STUB_STDIN.argocd.new" "$STUB_STDIN.argocd"
+    echo "argocd.argoproj.io/openshift-gitops patched"
+    ;;
+  # A sync that somebody asks for ends at once, in $STUB_SYNC_ENDS ("Succeeded" without it). The root Application is a file here.
+  # STUB_APPLICATION_CHANGED=true: before the first patch, Argo CD changes the object.
+  "patch application/cluster-config")
+    if [[ "$*" == *" -n openshift-gitops --type=json "* ]]; then
+      question "${*: -1}"
+      echo "application.argoproj.io/cluster-config patched"
+      exit 0
+    fi
+    [[ "$*" == *" -n openshift-gitops --type=merge "* ]] || { echo "stub oc: not a merge patch" >&2 && exit 9; }
+    if [[ "${STUB_APPLICATION_CHANGED:-}" == true && "$(grep -c '^oc patch application.*"operation"' "$STUB_LOG")" == 1 ]]; then
+      jq '.metadata.resourceVersion = "8"' "$STUB_APPLICATION_JSON" >"$STUB_APPLICATION_JSON.new" && mv "$STUB_APPLICATION_JSON.new" "$STUB_APPLICATION_JSON"
+    fi
+    jq --argjson patch "${*: -1}" --arg ends "${STUB_SYNC_ENDS:-Succeeded}" 'if .metadata.resourceVersion != $patch.metadata.resourceVersion then error("changed") else . end
+      | .metadata.resourceVersion += "1"
+      | .status.operationState += {phase: $ends, operation: $patch.operation, syncResult: {revision: $patch.operation.sync.revision}}' \
+      "$STUB_APPLICATION_JSON" >"$STUB_APPLICATION_JSON.new" 2>/dev/null ||
+      { echo "Operation cannot be fulfilled: the object has been modified" >&2; exit 1; }
+    mv "$STUB_APPLICATION_JSON.new" "$STUB_APPLICATION_JSON"
+    echo "application.argoproj.io/cluster-config patched"
+    ;;
+  "patch configmap/argocd-tls-certs-cm")
+    [[ "$*" == *" -n openshift-gitops --type=merge "* ]] || { echo "stub oc: not a merge patch" >&2 && exit 9; }
+    printf '%s\n' "${*: -1}" >"$STUB_STDIN.authority"
+    echo "configmap/argocd-tls-certs-cm patched"
+    ;;
+  # The Operator writes the setting into the Deployment. STUB_GITOPS_LATE=true: not yet at the first look.
+  # STUB_GITOPS_IGNORES=true: never. Without the container's name, another container could give the answer.
+  "set env")
+    [[ "$*" == *" --containers=argocd-repo-server --list "* ]] || { echo "ARGOCD_GIT_MODULES_ENABLED=false" && exit 0; }
+    [[ "${STUB_GITOPS_LATE:-}" == true && "$(grep -c '^oc set env' "$STUB_LOG")" == 1 ]] || [[ "${STUB_GITOPS_IGNORES:-}" == true ]] ||
+      jq -r '.spec.repo.env[]? | "\(.name)=\(.value)"' "$STUB_STDIN.argocd"
+    ;;
+  "rollout status")
+    [[ "${STUB_ROLLOUT_HANGS:-}" == true ]] && { echo "error: timed out waiting for the condition" >&2; exit 1; }
+    echo "deployment \"openshift-gitops-repo-server\" successfully rolled out"
+    ;;
+  "get nodes")
+    # STUB_WORKER_LATE=true: the last worker's machine is not there yet at the first look.
+    if [[ "${STUB_WORKER_LATE:-}" == true && "$(grep -c '^oc get nodes' "$STUB_LOG")" == 1 ]]; then
+      jq '.items |= .[:-1]' "$STUB_NODES_JSON"
+    else cat "$STUB_NODES_JSON"; fi
+    ;;
+  "get clusteroperators")
+    if [[ "${STUB_OPERATORS_PARTIAL_FIRST:-}" == true && "$(grep -c '^oc get clusteroperators' "$STUB_LOG")" == 1 ]]; then
+      printf '{"items":['
+      exit 28
+    fi
+    # STUB_OPERATORS_LATE=true: monitoring still rolls out at the first look.
+    if [[ "${STUB_OPERATORS_LATE:-}" == true && "$(grep -c '^oc get clusteroperators' "$STUB_LOG")" == 1 ]]; then
+      jq '.items[0].status.conditions[0] += {status: "False", message: "Rolling out\nthe stack."}' "$STUB_OPERATORS_JSON"
+    else cat "$STUB_OPERATORS_JSON"; fi
+    ;;
+  "get clusterversion")
+    # STUB_UPGRADE_RUNS=true: the wanted version stands there already, and the history does not call it complete.
+    # STUB_NO_HISTORY=true: the cluster gives no history at all.
+    jq -n --arg version "${STUB_CLUSTER_VERSION:-4.22.9}" --arg runs "${STUB_UPGRADE_RUNS:-}" --arg silent "${STUB_NO_HISTORY:-}" '
+      {status: ({desired: {version: $version}} + if $silent == "true" then {} else {history:
+        ((if $runs == "true" then [{state: "Partial", version: $version}] else [{state: "Completed", version: $version}] end)
+         + [{state: "Completed", version: "4.22.1"}])} end
+         + if $runs == "true" then {conditions: [{type: "Progressing", status: "True",
+             message: "Unable to apply \($version): the cluster operator console\nis not available"}]} else {} end)}'
+    ;;
+  "get argocd/openshift-gitops")
+    if [[ "$*" == *" -o json "* ]]; then cat "$STUB_STDIN.argocd"; else printf '%s' "${STUB_GITOPS_PHASE:-Available}"; fi
+    ;;
+  "get application/cluster-config")
+    cat "$STUB_APPLICATION_JSON"
+    [[ "${STUB_LOOK_LATE:-}" != true ]] || new_look
+    ;;
+  "get applications.argoproj.io") # the root Application, and one that it has created, with objects in two namespaces
+    echo '{"items":[{"status":{"resources":[{"kind":"ConsoleNotification"},{"namespace":"openshift-gitops"}]}},{"status":{"resources":[{"namespace":"shop"},{"namespace":"shop"}]}},{"status":{}}]}'
+    ;;
+  "get pods") # $STUB_PODS is the list of the namespace "shop"; "no" is a refusal. STUB_PODS_REFUSED names a refused namespace
+    [[ "${STUB_PODS:-}" != no && "$*" != *" -n ${STUB_PODS_REFUSED:-none} "* ]] || { echo "Forbidden" >&2 && exit 1; }
+    if [[ "$*" == *" -n shop "* && -n "${STUB_PODS:-}" ]]; then echo "$STUB_PODS"; else echo '{"items":[]}'; fi
+    ;;
+  *) echo "stub oc: unexpected command $*" >&2 && exit 9 ;;
+esac

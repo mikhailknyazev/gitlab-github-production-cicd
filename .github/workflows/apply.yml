@@ -1,0 +1,78 @@
+# Purpose: run 2 of 2 on GitHub. A person starts it and names the plan that they have read by
+# the checksum that the plan run printed. The apply job fetches that plan from the state bucket
+# and applies it, or nothing. Then bootstrap hands the cluster to Git, and verify reads the result.
+# Apply signs in as the deploy role. Bootstrap and verify sign in as the narrower access role.
+# Common failure: an apply run that makes a fresh plan "to be safe". Nobody has read that plan.
+name: apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      cluster:
+        description: Cluster to change, as named under clusters/
+        type: choice
+        options: [demo]
+        required: true
+      plan_sha256:
+        description: Checksum that the plan run printed, for the plan that you have read
+        type: string
+        required: true
+
+permissions: {}
+
+# One run at a time for one cluster, across the apply and destroy workflows.
+concurrency:
+  group: cluster-${{ inputs.cluster }}
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    # Two 60-minute provider waits and 40 minutes for setup and state handling.
+    timeout-minutes: 160
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PATH: /usr/local/bin:/usr/bin:/bin
+      CLUSTER: ${{ inputs.cluster }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      ROLE_SET_NAME: ${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}
+      STATE_REGION: ${{ vars.AWS_REGION }}
+      RED_HAT_DEPLOY_SECRET_ID: ${{ vars.RED_HAT_DEPLOY_SECRET_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the name, the branch and the person, in this job
+        env:
+          LIFECYCLE_ACTORS: ${{ vars.LIFECYCLE_ACTORS }}
+        run: scripts/guard.sh github
+      - name: Install the pinned tools
+        run: |
+          scripts/install-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Sign in to AWS as the deploy role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          audience: urn:${{ vars.ROLE_SET_NAME || 'cluster-lifecycle' }}:deploy
+          role-duration-seconds: 10800
+          role-session-name: apply-${{ github.run_id }}-${{ github.run_attempt }}
+      # The script fetches the plan by its checksum. It refuses a plan from another commit, and
+      # a run whose commit is no longer the newest on main.
+      - name: Apply exactly that plan
+        env:
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/run.sh "$CLUSTER.apply" github
+
+  access:
+    needs: apply
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cluster-access.yml
+    with:
+      cluster: ${{ inputs.cluster }}

@@ -1,0 +1,19 @@
+# Purpose: an alert when Argo CD can no longer compare this cluster with Git, for example because the
+# repository's credential has expired. OpenShift GitOps brings an alert only for "OutOfSync".
+# Common failure: no receiver in Alertmanager. The alert then shows only in the web console.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: argo-cd-reads-git
+  namespace: openshift-gitops
+spec:
+  groups:
+    - name: argo-cd-reads-git
+      rules:
+        - alert: ArgoCDCannotReadGit
+          expr: argocd_app_info{namespace="openshift-gitops", sync_status="Unknown"} > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: Argo CD cannot compare the Application {{ $labels.name }} with Git
+            description: New commits do not reach this cluster. The conditions of the Application name the reason, for example an expired credential or a folder that is not in the repository.

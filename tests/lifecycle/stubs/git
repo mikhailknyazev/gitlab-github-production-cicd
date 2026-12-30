@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# A stand-in for git, used only by tests/lifecycle/run.sh: the commit of the checkout, and the
+# newest commit that the forge reports for the default branch.
+set -euo pipefail
+# Git runs with its environment cleared. Receive test values through the stub's own directory.
+{
+  IFS= read -r log
+  IFS= read -r checkout
+  IFS= read -r newest
+  IFS= read -r unreachable
+  IFS= read -r missing
+  IFS= read -r native_git
+  IFS= read -r changed || true
+  IFS= read -r ignored || true
+  IFS= read -r marked || true
+} <"${BASH_SOURCE[0]%/*}/git.fixtures"
+[[ -z "${GIT_DIR+x}${GIT_CONFIG_COUNT+x}${GITHUB_API_URL+x}" ]] || exit 65
+if [[ "$*" != *"ls-remote -- https://"* ]]; then
+  [[ "$1" == -C && "$3" == -c && "$4" == "safe.directory=$2" ]] || exit 65
+  [[ -z "${CI_JOB_TOKEN+x}${GITLAB_CREDENTIAL_HELPER+x}${GIT_ASKPASS+x}" ]] || exit 65
+fi
+echo "git $*" >>"$log"
+case "$*" in
+  *"rev-parse HEAD"*) printf '%s\n' "$checkout" ;;
+  *"status --porcelain --untracked-files=all -- terraform clusters scripts")
+    [[ "$changed" != unknown ]] || exit 128
+    [[ -z "$changed" ]] || printf '%s\n' "$changed"
+    ;;
+  *"ls-files --others --ignored --exclude-standard -- terraform clusters scripts")
+    [[ "$ignored" != unknown ]] || exit 128
+    # What a normal checkout has anyway: the providers and modules that "terraform init" fetched.
+    printf '%s\n' terraform/cluster/.terraform/modules/one/main.tf terraform/state-bucket/terraform.tfstate
+    [[ -z "$ignored" ]] || printf '%s\n' "$ignored"
+    ;;
+  *"ls-files -v -- terraform clusters scripts")
+    [[ "$marked" != unknown ]] || exit 128
+    printf '%s\n' "H clusters/demo/root-application.yaml" "${marked:-H clusters/demo/cluster.tfvars}"
+    ;;
+  *"check-ref-format refs/heads/"*) [[ "${!#}" != *'*'* ]] ;;
+  *"ls-remote "*)
+    case "$*" in
+      *"ls-remote -- https://gitlab.example.com/group/project.git refs/heads/"*)
+        checkout_dir="${GITLAB_CREDENTIAL_HELPER%/scripts/gitlab-credential.sh}"
+        [[ "$1" == -C && "$2" == / && "$3" == -c && "$4" == "safe.directory=$checkout_dir" ]] || exit 65
+        while IFS= read -r name; do
+          case "$name" in
+            CI_JOB_TOKEN|GITLAB_CREDENTIAL_HELPER|GIT_CONFIG_NOSYSTEM|GIT_CONFIG_GLOBAL|GIT_TERMINAL_PROMPT|PWD|SHLVL|_) ;;
+            GIT_SSL_CAINFO) authority=", with the authority $GIT_SSL_CAINFO" ;;
+            *) exit 65 ;;
+          esac
+        done < <(compgen -e)
+        [[ "${CI_JOB_TOKEN:-}" == stub-gitlab-job-token && "${GITLAB_CREDENTIAL_HELPER:-}" == /*/scripts/gitlab-credential.sh &&
+           "${GIT_CONFIG_NOSYSTEM:-}" == 1 && "${GIT_CONFIG_GLOBAL:-}" == /dev/null &&
+           "${GIT_TERMINAL_PROMPT:-}" == 0 && "$*" != *"$CI_JOB_TOKEN"* ]] || exit 65
+        [[ "${*:5}" == *"-c http.followRedirects=false ls-remote -- "* ]] || exit 65
+
+        # Run Git's actual credential protocol without connecting to any server.
+        git_options=("${@:1:$#-4}")
+        fill() {
+          printf 'url=%s\n\n' "$1" | "$native_git" "${git_options[@]}" credential fill
+        }
+        credential="$(fill https://gitlab.example.com/group/project.git)" || exit 65
+        [[ "$credential" == *$'\nusername=gitlab-ci-token\npassword='"$CI_JOB_TOKEN" ]] || exit 65
+        for other in \
+          http://gitlab.example.com/group/project.git \
+          https://gitlab.other.invalid/group/project.git \
+          https://gitlab.example.com/group/other.git \
+          https://gitlab.example.com/group/project.git/child \
+          https://another-user@gitlab.example.com/group/project.git; do
+          if fill "$other" >/dev/null 2>&1; then exit 65; fi
+        done
+        echo "git verified the private ref credential environment${authority:-}" >>"$log"
+        ;;
+      *"ls-remote origin refs/heads/"*) ;;
+      *) exit 64 ;;
+    esac
+    [[ "$unreachable" != true ]] || exit 128
+    [[ "$missing" != true ]] || exit 0
+    printf '%s\t%s\n' "$newest" "${!#}"
+    ;;
+  *) echo "git stub: unexpected call: $*" >&2 && exit 64 ;;
+esac

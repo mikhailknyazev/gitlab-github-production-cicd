@@ -1,0 +1,181 @@
+{
+  "format_version": "1.2",
+  "variables": {
+    "cluster_name": {
+      "value": "demo"
+    }
+  },
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "rhcs_cluster_rosa_hcp.this",
+          "type": "rhcs_cluster_rosa_hcp",
+          "values": {
+            "name": "demo",
+            "cloud_region": "<region>",
+            "aws_account_id": "<account>",
+            "aws_subnet_ids": [
+              "subnet-a",
+              "subnet-b",
+              "subnet-c"
+            ],
+            "availability_zones": [
+              "a",
+              "b",
+              "c"
+            ],
+            "private": true,
+            "replicas": 3,
+            "compute_machine_type": "m7i.xlarge",
+            "create_admin_user": true,
+            "admin_credentials": {
+              "username": "cluster-admin",
+              "password": "<not-a-real-value>"
+            },
+            "sts": {
+              "role_arn": "<installer>",
+              "support_role_arn": "<support>",
+              "instance_iam_roles": {
+                "worker_role_arn": "<worker>"
+              },
+              "operator_role_prefix": "demo",
+              "oidc_config_id": "<oidc-config>"
+            },
+            "tags": {
+              "cluster": "demo"
+            },
+            "version": "4.22.9",
+            "delete_protection": true
+          }
+        },
+        {
+          "address": "rhcs_hcp_machine_pool.workers[\"workers-0\"]",
+          "type": "rhcs_hcp_machine_pool",
+          "values": {
+            "cluster": "<cluster-id>",
+            "name": "workers-0",
+            "subnet_id": "subnet-a",
+            "replicas": 1,
+            "auto_repair": true,
+            "autoscaling": {
+              "enabled": false,
+              "min_replicas": null,
+              "max_replicas": null
+            },
+            "aws_node_pool": {
+              "instance_type": "m7i.xlarge",
+              "node_drain_grace_period": 60,
+              "tags": {
+                "team": "payments"
+              },
+              "ec2_metadata_http_tokens": "required",
+              "disk_size": 300
+            }
+          }
+        },
+        {
+          "address": "rhcs_hcp_machine_pool.workers[\"workers-1\"]",
+          "type": "rhcs_hcp_machine_pool",
+          "values": {
+            "cluster": "<cluster-id>",
+            "name": "workers-1",
+            "subnet_id": "subnet-b",
+            "replicas": 1,
+            "auto_repair": true,
+            "autoscaling": {
+              "enabled": false,
+              "min_replicas": null,
+              "max_replicas": null
+            },
+            "aws_node_pool": {
+              "instance_type": "m7i.xlarge",
+              "node_drain_grace_period": 30,
+              "tags": null,
+              "ec2_metadata_http_tokens": "required",
+              "disk_size": 300
+            }
+          }
+        },
+        {
+          "address": "rhcs_hcp_machine_pool.workers[\"workers-2\"]",
+          "type": "rhcs_hcp_machine_pool",
+          "values": {
+            "cluster": "<cluster-id>",
+            "name": "workers-2",
+            "subnet_id": "subnet-c",
+            "replicas": 1,
+            "auto_repair": true,
+            "autoscaling": {
+              "enabled": false,
+              "min_replicas": null,
+              "max_replicas": null
+            },
+            "aws_node_pool": {
+              "instance_type": "m7i.xlarge",
+              "node_drain_grace_period": 30,
+              "tags": null,
+              "ec2_metadata_http_tokens": "required",
+              "disk_size": 300
+            }
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "rhcs_hcp_machine_pool.workers[\"workers-0\"]",
+      "type": "rhcs_hcp_machine_pool",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "cluster": "<cluster-id>",
+          "name": "workers-0",
+          "subnet_id": "subnet-a",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "min_replicas": null,
+            "max_replicas": null
+          },
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge",
+            "node_drain_grace_period": 30,
+            "tags": null,
+            "ec2_metadata_http_tokens": "required",
+            "disk_size": 300
+          }
+        },
+        "after": {
+          "cluster": "<cluster-id>",
+          "name": "workers-0",
+          "subnet_id": "subnet-a",
+          "replicas": 1,
+          "auto_repair": true,
+          "autoscaling": {
+            "enabled": false,
+            "min_replicas": null,
+            "max_replicas": null
+          },
+          "aws_node_pool": {
+            "instance_type": "m7i.xlarge",
+            "node_drain_grace_period": 60,
+            "tags": {
+              "team": "payments"
+            },
+            "ec2_metadata_http_tokens": "required"
+          }
+        },
+        "after_unknown": {
+          "aws_node_pool": {
+            "disk_size": true
+          }
+        }
+      }
+    }
+  ]
+}

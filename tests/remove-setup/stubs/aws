@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# A stand-in for the AWS CLI, used only by tests/remove-setup/run.sh. The folder $CLOUD is the AWS account: files name
+# the roles, the audiences, the secrets and what the bucket holds. It records each call. $REFUSE is a part of a call
+# that AWS refuses; with $AFTER, only when that part of a call was seen before.
+set -euo pipefail
+echo "aws $*" >>"$CLOUD/calls"
+[[ -z "${REFUSE:-}" || "$*" != *"$REFUSE"* ]] || ! grep -q -- "${AFTER:-}" "$CLOUD/calls" || { echo "An error occurred (AccessDenied) when calling the operation" >&2 && exit 254; }
+after() { # after <option> <all words>: the word after the option
+  local option="$1" word last=""
+  shift
+  for word in "$@"; do
+    [[ "$last" != "$option" ]] || { printf '%s\n' "$word" && return; }
+    last="$word"
+  done
+}
+case "$1 $2" in
+  "sts get-caller-identity") cat "$CLOUD/account" ;;
+  "s3api head-bucket")
+    # $CLOUD/bucket is gone after the part "bucket". A bucket of another account is a refusal, not "not found".
+    [[ -f "$CLOUD/bucket" ]] || { echo "An error occurred (404) when calling the HeadBucket operation: Not Found" >&2 && exit 254; }
+    [[ "$(after --bucket "$@") $(after --expected-bucket-owner "$@")" == "$(cat "$CLOUD/bucket") 000000" ]] ||
+      { echo "An error occurred (403) when calling the HeadBucket operation: Forbidden" >&2 && exit 254; }
+    ;;
+  "s3api list-objects-v2")
+    prefix="$(after --prefix "$@")"
+    if [[ ${OBJECT_LIST_ANSWER+x} ]]; then printf '%s\n' "$OBJECT_LIST_ANSWER"; exit 0; fi
+    (cd "$CLOUD/objects" && find . -type f | sed 's|^\./||' | sort |
+      jq -Rn --arg p "$prefix" '[inputs | select(startswith($p))]')
+    ;;
+  "s3api get-object") # a state in the bucket of another setup; the last word is the file to write
+    [[ "$(after --expected-bucket-owner "$@")" == 000000 ]] || { echo "An error occurred (AccessDenied) when calling the operation" >&2 && exit 254; }
+    cp "$CLOUD/others/$(after --bucket "$@")/$(after --key "$@")" "${!#}" && echo '{"ContentType":"stub"}'
+    ;;
+  "s3 cp") cat "$CLOUD/objects/${3#s3://*/}" ;;
+  "s3api list-object-versions")
+    prefix="$(after --prefix "$@")"
+    if [[ -n "$prefix" ]]; then # the names of what stands and of what stood below it
+      (cd "$CLOUD/objects" && find . -type f | sed 's|^\./||' | cat - "$CLOUD/history") | jq -Rn --arg p "$prefix" '[inputs | select(startswith($p))]'
+      exit 0
+    fi
+    if [[ ${VERSION_LIST_ANSWER+x} ]]; then printf '%s\n' "$VERSION_LIST_ANSWER"; exit 0; fi
+    if [[ "${GARBLED:-}" == true ]] && grep -q delete-objects "$CLOUD/calls"; then echo "no list" && exit 0; fi
+    # The names of the versions, 1,000 at most, as the script's --query asks for them.
+    head -1000 "$CLOUD/versions" | jq -Rn '{Objects: [inputs | {Key: ., VersionId: "1"}], Quiet: true}'
+    ;;
+  "s3api delete-objects")
+    given="$(after --delete "$@")"
+    if [[ "${KEEPS_A_VERSION:-}" == true ]]; then echo '{"Errors":[{"Key":"locked","Code":"AccessDenied"}]}' && exit 0; fi
+    count="$(jq '.Objects | length' "${given#file://}")"
+    ((count <= 1000)) || exit 254
+    tail -n "+$((count + 1))" "$CLOUD/versions" >"$CLOUD/versions.new" && mv "$CLOUD/versions.new" "$CLOUD/versions"
+    ;;
+  "iam list-roles")
+    # A role is a line "<name> <what its trust holds>". The question holds the names or the text that the script looks for.
+    query="$(after --query "$@")"
+    while read -r name trust; do
+      if [[ "$query" == *"RoleName=='$name'"* ]]; then echo "arn:aws:iam::000000:role/$name"; fi
+      if [[ "$query" == *"contains(to_string(AssumeRolePolicyDocument), '"* ]]; then
+        text="${query#*"(AssumeRolePolicyDocument), '"}"
+        [[ "$trust" != *"${text%%"'"*}"* ]] || echo "arn:aws:iam::000000:role/$name"
+      fi
+    done <"$CLOUD/roles" | paste -s -
+    ;;
+  "iam get-role") # only those that stand in $CLOUD/roles. $CLOUD/live holds what AWS says of a role that somebody made again
+    name="$(after --role-name "$@")"
+    grep -q "^$name " "$CLOUD/roles" || { echo "An error occurred (NoSuchEntity) when calling the operation" >&2 && exit 254; }
+    if [[ -e "$CLOUD/live" ]]; then cat "$CLOUD/live"; else jq -n --arg name "$name" '{arn: "arn:aws:iam::000000:role/\($name)", unique_id: "id-of-\($name)"}'; fi
+    ;;
+  "iam list-open-id-connect-providers") jq -n '["arn:aws:iam::000000:oidc-provider/gitlab.stub.invalid"]' ;;
+  "iam get-open-id-connect-provider") jq -Rn '[inputs]' "$CLOUD/audiences" ;;
+  "iam remove-client-id-from-open-id-connect-provider")
+    gone="$(after --client-id "$@")"
+    grep -vx "$gone" "$CLOUD/audiences" >"$CLOUD/audiences.new" || true
+    mv "$CLOUD/audiences.new" "$CLOUD/audiences"
+    ;;
+  "iam simulate-principal-policy")
+    role="$(after --policy-source-arn "$@")" secret="$(after --resource-arns "$@")"
+    if grep -qx "${role##*/} ${secret##*:}" "$CLOUD/may-read"; then echo allowed; else echo implicitDeny; fi
+    ;;
+  "secretsmanager get-secret-value") echo '{"client_id":"stub-client","client_secret":"stub-secret-value"}' ;;
+  "secretsmanager describe-secret") cat "$CLOUD/secrets/$(after --secret-id "$@")" ;;
+  "secretsmanager get-resource-policy")
+    jq -n --argjson more "${SECRET_POLICY:-null}" '{ARN: "stub", Name: "stub"} + if $more then {ResourcePolicy: "stub"} else {} end'
+    ;;
+  "secretsmanager delete-secret")
+    file="$CLOUD/secrets/$(after --secret-id "$@")"
+    jq '.DeletedDate = "stub"' "$file" >"$CLOUD/secret.new" && mv "$CLOUD/secret.new" "$file"
+    ;;
+  "sns list-subscriptions-by-topic") echo "bill-readers" ;;
+  *) echo "stub aws: unexpected command $*" >&2 && exit 9 ;;
+esac

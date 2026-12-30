@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# A stand-in for curl, used only by tests/lifecycle/run.sh: the cluster's API is in reach or not.
+set -euo pipefail
+echo "curl $*" >>"$STUB_LOG"
+refuse() { # refuse <HTTP code>, as Red Hat's API and curl say it; the gateway in front of it sends a web page
+  if [[ "$1" == 502 || "${2:-}" == gateway ]]; then echo '<html>stub gateway</html>'; else echo '{"kind":"Error","reason":"stub: not now"}'; fi
+  echo "curl: (22) The requested URL returned error: $1" >&2
+  exit 22
+}
+# The newest commit of main, asked of the forge. The token arrives on standard input.
+if [[ "$*" == *"/commits/heads/main"* ]]; then
+  [[ "${STUB_FORGE_OUT_OF_REACH:-}" != true ]] || exit 22
+  grep -q '^header = "Authorization: Bearer stub-job-token"$' || exit 22
+  printf '%s' "${STUB_NEWEST_COMMIT:?}"
+  exit 0
+fi
+# GitHub's ID token for one cluster. What allows the job to ask arrives on standard input.
+if [[ "$*" == *" https://actions.stub.invalid/token?api-version=2.0&audience=urn:rosa-cluster:demo" ]]; then
+  [[ "${STUB_GITHUB_REFUSES:-}" != true ]] || exit 22
+  grep -qx 'header = "Authorization: Bearer stub-request-token"' || exit 22
+  # A token in three parts, as GitHub's: the middle one says when it ends, here 2025-12-25T02:33:20Z.
+  echo '{"count":1,"value":"stub-id-token.eyJleHAiOjE3NjY2MzAwMDB9.stub"}'
+  exit 0
+fi
+# Red Hat's sign-in service and its temporary administrators. Both secrets arrive on standard input too.
+if [[ "$*" == *" https://sso.redhat.com/"* ]]; then
+  grep -qx 'user = "stub-client:stub-secret-value"' || refuse 401
+  [[ "${STUB_RED_HAT_REFUSES:-}" != sign-in ]] || refuse 401
+  # Each access token is good for one call, as if the waits had outlasted it.
+  : >"$STUB_STDIN.access"
+  # curl's own --retry makes a failed try good and still writes its error.
+  if [[ "${STUB_SIGN_IN_AT_SECOND_TRY:-}" == true ]]; then echo "curl: (22) The requested URL returned error: 429" >&2; fi
+  echo '{"access_token":"stub-red-hat-token"}'
+  exit 0
+fi
+if [[ "$*" == *" https://api.openshift.com/api/clusters_mgmt/v1/clusters/stubclusterid/break_glass_credentials"* ]]; then
+  if grep -qx 'header = "Authorization: Bearer stub-red-hat-token"' && [[ -e "$STUB_STDIN.access" ]]; then
+    rm "$STUB_STDIN.access"
+  else refuse 401; fi
+  if [[ "$*" == *" --data "* ]]; then
+    # STUB_RED_HAT_REFUSES=<code> refuses always, <code>-once only the first request of a job.
+    case "${STUB_RED_HAT_REFUSES:-}" in
+      lost) echo "curl: (28) Operation timed out" >&2 && exit 28 ;;
+      *-once) [[ "$(grep -c -- '--data .*break_glass_credentials$' "$STUB_LOG")" != 1 ]] || refuse "${STUB_RED_HAT_REFUSES%-once}" ;;
+      gateway-*) refuse "${STUB_RED_HAT_REFUSES#gateway-}" gateway ;;
+      [0-9]*) refuse "$STUB_RED_HAT_REFUSES" ;;
+    esac
+    asked="$*"
+    asked="${asked#*\"expiration_timestamp\":\"}"
+    echo "${asked%%\"*}" >"$STUB_STDIN.ends"
+    echo '{"id":"stubcredential","status":"created"}'
+  elif [[ "$*" == *"/stubcredential" ]]; then
+    # STUB_CERTIFICATE_LATE=true: it is not signed yet at the first look.
+    if [[ "${STUB_CERTIFICATE_LATE:-}" == true && "$(grep -c '/stubcredential$' "$STUB_LOG")" == 1 ]]; then STUB_CERTIFICATE=""; fi
+    jq -n --arg file "${STUB_CERTIFICATE-stub-first-administrator}" \
+      --arg unsigned "${STUB_CERTIFICATE_STATUS:-created}" --arg ends "${STUB_CERTIFICATE_ENDS-$(cat "$STUB_STDIN.ends")}" \
+      '{id: "stubcredential", status: (if $file == "" then $unsigned else "issued" end), expiration_timestamp: (if $ends == "" then null else $ends end)}
+       + if $file == "" then {} else {kubeconfig: $file} end'
+  else exit 22; fi
+  exit 0
+fi
+# Red Hat's list of the clusters with one name. The two stand-ins above and here never see a token on a command line.
+if [[ "$*" == *"search=name = 'demo' https://api.openshift.com/api/clusters_mgmt/v1/clusters" ]]; then
+  grep -qx 'header = "Authorization: Bearer stub-red-hat-token"' || exit 22
+  case "${STUB_RED_HAT_REFUSES:-}" in
+    list) refuse 503 ;;
+    list-429) refuse 429 ;;
+    list-timeout) echo '{"total":1,'; echo 'curl: (28) Operation timed out' >&2; exit 28 ;;
+  esac
+  # STUB_LISTED_LATE=true: a new cluster is not in the first answer yet.
+  if [[ "${STUB_LISTED_LATE:-}" == true && "$(grep -c "search=name = 'demo'" "$STUB_LOG")" == 1 ]]; then STUB_RED_HAT_LIST=""; fi
+  printf '%s\n' "${STUB_RED_HAT_LIST:-$(jq -nc '{total: 0, items: []}')}"
+  exit 0
+fi
+if [[ "${STUB_API_OUT_OF_REACH:-}" == true ]]; then
+  echo "curl: (6) Could not resolve host: api.stub.invalid" >&2
+  exit 6
+fi

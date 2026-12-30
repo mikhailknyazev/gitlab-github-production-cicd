@@ -1,0 +1,9 @@
+# Purpose: Gitleaks' own rules over every file of the repository, minus what Terraform downloads.
+# Common failure: scanning only the last commit. A secret that was committed and later deleted is
+# still in the history; scan the tree on every change and the history when you adopt the tool.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Provider downloads of terraform init, which are not part of the repository"
+paths = ['''(^|/)\.terraform/''']

@@ -1,0 +1,30 @@
+# Purpose: install the Red Hat OpenShift GitOps Operator. These are the three objects of Red Hat's
+# command-line procedure. The Operator then creates the default Argo CD instance in the
+# namespace openshift-gitops by itself.
+# Common failure: the channel "latest". The cluster then runs whatever version is current on the
+# day of the bootstrap, and two clusters made a month apart differ. A version channel keeps one
+# minor version and still takes its patch releases.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-gitops-operator
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: openshift-gitops-operator
+  namespace: openshift-gitops-operator
+spec:
+  upgradeStrategy: Default
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: openshift-gitops-operator
+  namespace: openshift-gitops-operator
+spec:
+  channel: gitops-1.22
+  installPlanApproval: Automatic
+  name: openshift-gitops-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# A stand-in for terraform, used only by tests/remove-setup/run.sh. The state of a folder is $CLOUD/state-<folder>, or the
+# file terraform.tfstate in it. A saved plan holds everything in this state, and "apply" takes away what the plan holds.
+# FOREIGN_PLAN=<JSON>: the plan holds this too. ALL_GONE=true: somebody has deleted everything by hand, and the plan then has
+# no "resource_changes" and an empty "prior_state", as the real one. PLAN_EDIT=<jq>: changes its JSON. It records each call.
+set -euo pipefail
+echo "terraform $*" >>"$CLOUD/calls"
+[[ -z "${REFUSE:-}" || "$*" != *"$REFUSE"* ]] || ! grep -q -- "${AFTER:-}" "$CLOUD/calls" || { echo "Error: refused" >&2 && exit 1; }
+folder="${1#-chdir=}" && root="${folder##*/}"
+case "$2" in
+  init) echo "stub: initialized" ;;
+  state) cat "$CLOUD/state-$root" ;;
+  plan)
+    # The real one refuses while the guard stands.
+    if [[ -f "$folder/main.tf" ]] && grep -q 'prevent_destroy = true' "$folder/main.tf"; then echo "Error: Instance cannot be destroyed" >&2 && exit 1; fi
+    [[ "$3" == -destroy ]] || exit 9
+    for word in "$@"; do case "$word" in -out=*) out="${word#-out=}" ;; esac done
+    state="$CLOUD/state-$root" && [[ -f "$state" ]] || state="$folder/terraform.tfstate"
+    jq --arg root "$root" --arg gone "${ALL_GONE:-}" --argjson more "${FOREIGN_PLAN:-[]}" '{root: $root, format_version: "1.2", complete: true, errored: false,
+      prior_state: {values: {root_module: {resources: [.resources[] | {mode, type}]}}},
+      resource_changes: ([.resources[] | select(.mode == "managed") | .type as $type
+      | .instances[] | {type: $type, mode: "managed", change: {actions: ["delete"], before: .attributes}}] + $more)}
+      | if $gone == "true" then del(.resource_changes, .prior_state) else . end' "$state" | jq "${PLAN_EDIT:-.}" >"$out"
+    ;;
+  show) [[ "$3" == -json ]] && cat "$4" ;;
+  apply)
+    [[ "$(jq -r .root "$3")" == "$root" ]] || { echo "Error: a plan of another folder" >&2 && exit 1; }
+    [[ "${LEAVES_ALL:-}" != true ]] || exit 0
+    case "$root" in
+      pipeline-trust)
+        grep -v '^test-' "$CLOUD/roles" >"$CLOUD/roles.new" || true
+        mv "$CLOUD/roles.new" "$CLOUD/roles" && echo '{"resources":[]}' >"$CLOUD/state-$root"
+        ;;
+      state-bucket)
+        [[ ! -s "$CLOUD/versions" ]] || { echo "Error: BucketNotEmpty" >&2 && exit 1; }
+        rm "$CLOUD/bucket"
+        ;;
+    esac
+    ;;
+  *) echo "stub terraform: unexpected command $*" >&2 && exit 9 ;;
+esac

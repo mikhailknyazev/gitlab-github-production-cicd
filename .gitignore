@@ -1,0 +1,10 @@
+# What the plan target leaves for people to read. The plan file itself goes to the state bucket.
+.plans/
+# Terraform's working directory. The lock file (.terraform.lock.hcl) is committed.
+.terraform/
+# State and saved plans. The state bucket and the billing alarm keep their state in their own
+# folder. State names your account and can hold secrets, so it never belongs in Git.
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash*.log

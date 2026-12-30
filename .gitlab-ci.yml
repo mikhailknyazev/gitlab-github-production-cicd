@@ -1,0 +1,61 @@
+# Purpose: both pipelines on GitLab in one file. A merge request, a change on the default branch
+# or a pipeline schedule gets the quality gate. A person can start the lifecycle using the UI or
+# authenticated Pipelines API on the protected default branch.
+# Common failure: a quality job that can use protected variables or a protected runner. The check
+# job has no tag for the protected runner, asks for no ID token, and stops if it sees a credential.
+#
+# Before you push this file for the first time, make the project's settings and read them back
+# (docs/setup/first-setup.md, step 4). People type only the cluster, the plan's checksum and the confirmation for
+# destroy. All other values come from the reviewed pipeline files.
+spec:
+  inputs:
+    cluster:
+      description: "Lifecycle run: the cluster, as named under clusters/. Empty: a quality run."
+      default: ""
+      options: ["", demo]
+---
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'
+    - if: >-
+        ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+        && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+
+stages: [check, plan, apply, bootstrap, verify, destroy]
+
+# Only the cluster comes from the form. The branch and the project's address must match the subject that the
+# AWS roles trust (terraform/pipeline-trust/trust.tfvars).
+include:
+  - local: ci/lifecycle.gitlab-ci.yml
+    inputs:
+      cluster: $[[ inputs.cluster ]]
+      default_branch: main
+      project_url: https://gitlab.example.com/group/project
+
+check:
+  stage: check
+  rules:
+    - if: >-
+        ($CI_PIPELINE_SOURCE != "web" && $CI_PIPELINE_SOURCE != "api") || "$[[ inputs.cluster ]]" == ""
+  # Any Linux image that has bash, curl, unzip, tar, make, jq, git, shellcheck and
+  # Python 3.10 or newer with its venv module. Pin it by digest.
+  image: "<registry>/<image>@sha256:<digest>"
+  timeout: 30m
+  interruptible: true
+  script:
+    - export PATH=/usr/local/bin:/usr/bin:/bin
+    - unset BASH_ENV ENV
+    - scripts/no-credentials.sh
+    - tools_dir="$(mktemp -d /tmp/rosa-ci-tools.XXXXXXXX)/bin"
+    - scripts/install-tools.sh "$tools_dir"
+    # TFLint, Checkov and Gitleaks at pinned versions, for the gate's three scanner steps.
+    - scanners_dir="$(mktemp -d /tmp/rosa-ci-scanners.XXXXXXXX)/scanners"
+    - scripts/install-scanners.sh "$scanners_dir"
+    - export PATH="$tools_dir:$scanners_dir/bin:/usr/local/bin:/usr/bin:/bin"
+    # Once more, now that the AWS CLI is installed: can this runner sign in by itself?
+    - scripts/no-credentials.sh
+    - make check
+    # On the nightly schedule only: plant known defects in a copy and expect the gate to stop each.
+    - if [ "$CI_PIPELINE_SOURCE" = "schedule" ]; then scripts/prove-gate.sh; fi
