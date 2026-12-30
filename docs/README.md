@@ -4,7 +4,7 @@ These guides lead you from a first look at the design to the daily work with clu
 want to do. Each guide stands alone, so read only the ones that you need. If you are new here,
 [Where to start](../README.md#where-to-start) on the front page leads you to the right one.
 
-The last column names the part of the article *Using GitLab or GitHub for Production CI/CD with AWS and OpenShift* that gives the
+The last column names the part of the article [*Using GitLab or GitHub for Production CI/CD with AWS and OpenShift*](https://www.linkedin.com/pulse/using-gitlab-github-production-cicd-aws-openshift-knyazev-phd-sndkc) that gives the
 reasons.
 
 ## `design/`: understand the design, and decide

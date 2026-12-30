@@ -11,7 +11,7 @@ on AWS with hosted control planes (ROSA HCP), and no longer depends on one perso
 - **A person reads Terraform's plan before a cluster is created or changed,** and the pipeline applies exactly this
   plan. Each removal ends with a check for leftovers.
 
-This is the working example for the article *Using GitLab or GitHub for Production CI/CD with AWS and OpenShift*, under the
+This is the working example for the article [*Using GitLab or GitHub for Production CI/CD with AWS and OpenShift*](https://www.linkedin.com/pulse/using-gitlab-github-production-cicd-aws-openshift-knyazev-phd-sndkc), under the
 [MIT license](LICENSE). The article explains the design and the reasons behind it. Here you find the
 complete pipelines, Terraform configuration, scripts and tests, and [guides](docs/README.md) on single topics.
 

@@ -3,7 +3,7 @@
 This page has the command for each step, from the first bucket to the removal of everything. If you are new here,
 begin with [`README.md`](README.md). Terraform calls RHCS, Red Hat's provider, directly and without a module in
 between, so your code shows every argument. The reasons behind each step stand in the article
-*Using GitLab or GitHub for Production CI/CD with AWS and OpenShift*.
+[*Using GitLab or GitHub for Production CI/CD with AWS and OpenShift*](https://www.linkedin.com/pulse/using-gitlab-github-production-cicd-aws-openshift-knyazev-phd-sndkc).
 
 Test the workflow in your own AWS account before you rely on it;
 [`docs/design/demonstrated.md`](docs/design/demonstrated.md) shows what the design does on real clusters
